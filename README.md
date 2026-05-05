@@ -21,7 +21,8 @@ The module is Apache-2.0 licensed.
 go get github.com/aatuh/authflow
 ```
 
-Optional adapters are imported only by the packages that need them:
+Optional adapters live in separate modules so core-only consumers do not pull in
+Google or email-provider dependency trees:
 
 ```sh
 go get github.com/aatuh/authflow/adapters/googleidtoken
@@ -42,8 +43,12 @@ Then create a service:
 
 ```go
 service, err := authflow.NewService(users, otps, sessions, sender, authflow.Config{
-    OTPSecret:  os.Getenv("AUTH_OTP_SECRET"),
-    SessionTTL: 30 * 24 * time.Hour,
+    OTPSecret:            os.Getenv("AUTH_OTP_SECRET"),
+    SessionTTL:           30 * 24 * time.Hour,
+    AccountLinkingPolicy: authflow.TrustedProviderLinkingPolicy{
+        authflow.ProviderEmailOTP: true,
+        authflow.ProviderGoogle:   true, // opt in only after verifying provider trust.
+    },
 })
 ```
 
@@ -67,8 +72,11 @@ if err != nil {
 ```
 
 `StartEmailOTP` stores a hashed OTP challenge and calls your `OTPSender`.
-`VerifyEmailOTP` validates expiry, consumption, and attempt limits before
-creating or linking the user identity and issuing a session.
+`VerifyEmailOTP` calls your `OTPChallengeStore.VerifyOTPChallenge` method. That
+store method must atomically validate expiry, consumption, and attempt limits,
+increment failed attempts before returning `ErrInvalidOTP`, and mark a valid
+challenge consumed before returning success. This compare-and-consume contract is
+what prevents concurrent valid OTP replay from issuing multiple sessions.
 
 See `examples/email-otp` for a Resend-backed wiring sketch.
 
@@ -85,6 +93,12 @@ result, err := service.LoginWithExternalCredential(ctx, verifier, idToken)
 The frontend should obtain the ID token with Google Identity Services. The
 backend verifies the ID token and then calls the core login flow with the
 verified identity.
+
+By default, authflow only links an existing user by email for first-party email
+OTP identities. To attach Google or another provider to an existing account by
+email, configure `AccountLinkingPolicy` explicitly. Denied links return
+`authflow.ErrAccountLinkingDenied`. Existing provider-subject identities still
+log in without consulting the email-linking policy.
 
 See `examples/google-login` for a minimal wiring sketch.
 
@@ -115,24 +129,76 @@ issued:
 
 ```go
 service, err := authflow.NewService(users, otps, sessions, sender, authflow.Config{
-    OTPSecret:    os.Getenv("AUTH_OTP_SECRET"),
-    StepUpPolicy: authflow.StaticPolicy{authflow.FactorEmailOTP, "totp"},
+    OTPSecret:           os.Getenv("AUTH_OTP_SECRET"),
+    StepUpPolicy:        authflow.StaticPolicy{authflow.FactorEmailOTP, "totp"},
+    StepUpContinuations: stepUps,
 })
 ```
 
 If a login is valid but lacks required factors, the service returns
-`authflow.StepUpRequiredError`. Your application can create the extra challenge
-with its own factor implementation and finish with:
+`authflow.StepUpRequiredError` with an opaque continuation token. Your
+application verifies the extra factor with its own implementation, then finishes
+with that token:
 
 ```go
-result, err := service.CompleteStepUp(ctx, stepUp.User, stepUp.Identity, []authflow.Factor{
-    authflow.FactorEmailOTP,
-    "totp",
-})
+result, err := service.CompleteStepUp(ctx, stepUp.ContinuationToken, []authflow.Factor{"totp"})
 ```
+
+Configure `Config.StepUpContinuations` when a policy can require step-up. The
+continuation store must save the server-owned user, identity, completed factors,
+required factors, and expiry, and `ConsumeStepUpContinuation` must atomically
+reject expired, unknown, or already-consumed tokens.
 
 The contract tests include a fake second factor to prove policy-required MFA can
 block session issuance until the additional factor is completed.
+
+## Store And Security Responsibilities
+
+Applications own persistence and HTTP/session transport. Store implementations
+must provide these guarantees:
+
+- OTP verification is atomic and does not fail open if failed-attempt persistence
+  fails.
+- OTP and step-up continuation cleanup removes expired records on a bounded
+  schedule.
+- Session storage keeps only `HashSessionToken(token)`, supports validation and
+  revocation in the application, and never logs raw bearer tokens.
+- Step-up continuations are opaque to clients, single-use, and bound to the
+  stored user, identity, completed factors, required factors, and expiry.
+- Account linking by email is an explicit product decision. Trust only providers
+  whose email verification semantics are acceptable for your application.
+- Product profile data belongs in application-owned user/profile tables.
+  `authflow.User` intentionally contains only authentication-generic fields.
+
+For browser apps, keep the raw opaque token in an HTTP-only, secure cookie owned
+by your server layer. Tests should use fake senders and fake identity verifiers;
+they should never call Resend, Google, or other live providers.
+
+## Auth Event Hooks
+
+Set `Config.EventHook` to observe safe auth events:
+
+```go
+cfg.EventHook = authflow.AuthEventHookFunc(func(ctx context.Context, event authflow.AuthAuditEvent) {
+    auditLog(event.Type, event.UserID, event.Provider, event.Reason)
+})
+```
+
+Events cover OTP started, OTP failed, OTP verified, identity linked, session
+issued, step-up required, and step-up completed. Event payloads exclude raw OTP
+codes, credentials, and session tokens.
+
+## Breaking Changes Since v0.1.0
+
+- `OTPChallengeStore` now requires atomic `VerifyOTPChallenge` semantics instead
+  of separate get, consume, and attempt-update calls.
+- `CompleteStepUp` now accepts a continuation token and completed factors; it no
+  longer accepts caller-provided `User` or `Identity` state.
+- Step-up policies that can block login require `Config.StepUpContinuations`.
+- Email-based account linking is denied unless `AccountLinkingPolicy` allows the
+  provider.
+- `authflow.User` no longer contains TilaFix-specific profile fields.
+- Google and Resend adapters are separate Go modules under `adapters/*`.
 
 ## Testing
 
@@ -141,4 +207,3 @@ make finalize
 ```
 
 CI runs `gofmt`, `go vet`, and `go test ./...`.
-

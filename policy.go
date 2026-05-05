@@ -38,10 +38,10 @@ func (p StaticPolicy) RequiredFactors(context.Context, AuthEvent) ([]Factor, err
 }
 
 type StepUpRequiredError struct {
-	User             User
-	Identity         Identity
-	MissingFactors   []Factor
-	CompletedFactors []Factor
+	ContinuationToken string
+	MissingFactors    []Factor
+	CompletedFactors  []Factor
+	ExpiresAt         time.Time
 }
 
 func (e StepUpRequiredError) Error() string {
@@ -57,6 +57,25 @@ func (e StepUpRequiredError) Error() string {
 
 func (e StepUpRequiredError) Unwrap() error {
 	return ErrStepUpRequired
+}
+
+type AccountLinkingEvent struct {
+	ExistingUser User
+	Identity     Identity
+	Time         time.Time
+}
+
+type AccountLinkingPolicy interface {
+	AllowLink(ctx context.Context, event AccountLinkingEvent) error
+}
+
+type TrustedProviderLinkingPolicy map[string]bool
+
+func (p TrustedProviderLinkingPolicy) AllowLink(_ context.Context, event AccountLinkingEvent) error {
+	if p[event.Identity.Provider] {
+		return nil
+	}
+	return ErrAccountLinkingDenied
 }
 
 func MissingFactors(required []Factor, completed []Factor) []Factor {

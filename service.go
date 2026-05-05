@@ -16,19 +16,24 @@ import (
 )
 
 type Config struct {
-	OTPCodeLength  int
-	OTPTTL         time.Duration
-	OTPMaxAttempts int
-	OTPSecret      string
-	SessionTTL     time.Duration
-	Now            func() time.Time
-	StepUpPolicy   StepUpPolicy
+	OTPCodeLength        int
+	OTPTTL               time.Duration
+	OTPMaxAttempts       int
+	OTPSecret            string
+	SessionTTL           time.Duration
+	StepUpTTL            time.Duration
+	Now                  func() time.Time
+	StepUpPolicy         StepUpPolicy
+	StepUpContinuations  StepUpContinuationStore
+	AccountLinkingPolicy AccountLinkingPolicy
+	EventHook            AuthEventHook
 }
 
 type Service struct {
 	users    UserStore
 	otps     OTPChallengeStore
 	sessions SessionStore
+	stepUps  StepUpContinuationStore
 	sender   OTPSender
 	cfg      Config
 }
@@ -55,6 +60,9 @@ func NewService(users UserStore, otps OTPChallengeStore, sessions SessionStore, 
 	if cfg.SessionTTL == 0 {
 		cfg.SessionTTL = 30 * 24 * time.Hour
 	}
+	if cfg.StepUpTTL == 0 {
+		cfg.StepUpTTL = 10 * time.Minute
+	}
 	if strings.TrimSpace(cfg.OTPSecret) == "" {
 		return nil, fmt.Errorf("%w: otp secret is required", ErrConfiguration)
 	}
@@ -64,10 +72,14 @@ func NewService(users UserStore, otps OTPChallengeStore, sessions SessionStore, 
 	if cfg.StepUpPolicy == nil {
 		cfg.StepUpPolicy = NoStepUpPolicy{}
 	}
+	if cfg.AccountLinkingPolicy == nil {
+		cfg.AccountLinkingPolicy = TrustedProviderLinkingPolicy{ProviderEmailOTP: true}
+	}
 	return &Service{
 		users:    users,
 		otps:     otps,
 		sessions: sessions,
+		stepUps:  cfg.StepUpContinuations,
 		sender:   sender,
 		cfg:      cfg,
 	}, nil
@@ -98,8 +110,10 @@ func (s *Service) StartEmailOTP(ctx context.Context, email string) (OTPChallenge
 		return OTPChallenge{}, err
 	}
 	if err := s.sender.SendOTP(ctx, normalized, code, expiresAt); err != nil {
+		s.emit(ctx, AuthAuditEvent{Type: AuthEventOTPFailed, Time: now, Email: normalized, Reason: "send_failed"})
 		return OTPChallenge{}, err
 	}
+	s.emit(ctx, AuthAuditEvent{Type: AuthEventOTPStarted, Time: now, Email: normalized})
 	return OTPChallenge{ID: id, Email: normalized, ExpiresAt: expiresAt}, nil
 }
 
@@ -109,24 +123,13 @@ func (s *Service) VerifyEmailOTP(ctx context.Context, challengeID string, code s
 	if challengeID == "" || code == "" {
 		return AuthResult{}, ErrInvalidOTP
 	}
-	record, err := s.otps.GetOTPChallenge(ctx, challengeID)
+	now := s.cfg.Now().UTC()
+	record, err := s.otps.VerifyOTPChallenge(ctx, challengeID, s.hashOTP(challengeID, code), now, s.cfg.OTPMaxAttempts)
 	if err != nil {
+		s.emit(ctx, AuthAuditEvent{Type: AuthEventOTPFailed, Time: now, Reason: eventReason(err)})
 		return AuthResult{}, err
 	}
-	now := s.cfg.Now().UTC()
-	if record.ConsumedAt != nil {
-		return AuthResult{}, ErrChallengeConsumed
-	}
-	if !record.ExpiresAt.After(now) {
-		return AuthResult{}, ErrExpiredChallenge
-	}
-	if record.Attempts >= s.cfg.OTPMaxAttempts {
-		return AuthResult{}, ErrTooManyAttempts
-	}
-	if !hmac.Equal([]byte(record.CodeHash), []byte(s.hashOTP(challengeID, code))) {
-		_ = s.otps.IncrementOTPAttempts(ctx, challengeID)
-		return AuthResult{}, ErrInvalidOTP
-	}
+	s.emit(ctx, AuthAuditEvent{Type: AuthEventOTPVerified, Time: now, Email: record.Email, Provider: ProviderEmailOTP})
 	identity := Identity{
 		Provider: ProviderEmailOTP,
 		Subject:  record.Email,
@@ -134,9 +137,6 @@ func (s *Service) VerifyEmailOTP(ctx context.Context, challengeID string, code s
 	}
 	user, err := s.ensureUserForIdentity(ctx, identity)
 	if err != nil {
-		return AuthResult{}, err
-	}
-	if err := s.otps.MarkOTPChallengeConsumed(ctx, challengeID, now); err != nil {
 		return AuthResult{}, err
 	}
 	return s.finishAuth(ctx, user, identity, []Factor{FactorEmailOTP})
@@ -186,15 +186,34 @@ func (s *Service) LoginWithIdentity(ctx context.Context, identity Identity, comp
 	return s.finishAuth(ctx, user, identity, completedFactors)
 }
 
-func (s *Service) CompleteStepUp(ctx context.Context, user User, identity Identity, completedFactors []Factor) (AuthResult, error) {
-	if user.ID == 0 {
-		return AuthResult{}, ErrInvalidIdentity
+func (s *Service) CompleteStepUp(ctx context.Context, continuationToken string, completedFactors []Factor) (AuthResult, error) {
+	if s.stepUps == nil {
+		return AuthResult{}, fmt.Errorf("%w: step-up continuation store is required", ErrConfiguration)
 	}
-	identity, err := normalizeIdentity(identity)
+	continuationToken = strings.TrimSpace(continuationToken)
+	if continuationToken == "" {
+		return AuthResult{}, ErrInvalidContinuation
+	}
+	now := s.cfg.Now().UTC()
+	continuation, err := s.stepUps.ConsumeStepUpContinuation(ctx, HashSessionToken(continuationToken), now)
 	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return AuthResult{}, ErrInvalidContinuation
+		}
 		return AuthResult{}, err
 	}
-	return s.finishAuth(ctx, user, identity, completedFactors)
+	completed := mergeFactors(continuation.CompletedFactors, completedFactors)
+	if missing := MissingFactors(continuation.RequiredFactors, completed); len(missing) > 0 {
+		return s.startStepUp(ctx, continuation.User, continuation.Identity, continuation.RequiredFactors, completed)
+	}
+	s.emit(ctx, AuthAuditEvent{
+		Type:     AuthEventStepUpCompleted,
+		Time:     now,
+		Email:    continuation.User.Email,
+		UserID:   continuation.User.ID,
+		Provider: continuation.Identity.Provider,
+	})
+	return s.issueSession(ctx, continuation.User)
 }
 
 func (s *Service) ensureUserForIdentity(ctx context.Context, identity Identity) (User, error) {
@@ -212,6 +231,14 @@ func (s *Service) ensureUserForIdentity(ctx context.Context, identity Identity) 
 	user, err = s.users.FindUserByEmail(ctx, identity.Email)
 	if errors.Is(err, ErrNotFound) {
 		user, err = s.users.CreateUser(ctx, identity.Email)
+	} else if err == nil {
+		if err := s.cfg.AccountLinkingPolicy.AllowLink(ctx, AccountLinkingEvent{
+			ExistingUser: user,
+			Identity:     identity,
+			Time:         s.cfg.Now().UTC(),
+		}); err != nil {
+			return User{}, err
+		}
 	}
 	if err != nil {
 		return User{}, err
@@ -219,6 +246,13 @@ func (s *Service) ensureUserForIdentity(ctx context.Context, identity Identity) 
 	if err := s.users.UpsertIdentity(ctx, user.ID, identity); err != nil {
 		return User{}, err
 	}
+	s.emit(ctx, AuthAuditEvent{
+		Type:     AuthEventIdentityLinked,
+		Time:     s.cfg.Now().UTC(),
+		Email:    user.Email,
+		UserID:   user.ID,
+		Provider: identity.Provider,
+	})
 	return user, nil
 }
 
@@ -234,14 +268,47 @@ func (s *Service) finishAuth(ctx context.Context, user User, identity Identity, 
 		return AuthResult{}, err
 	}
 	if missing := MissingFactors(required, completed); len(missing) > 0 {
-		return AuthResult{}, StepUpRequiredError{
-			User:             user,
-			Identity:         identity,
-			MissingFactors:   missing,
-			CompletedFactors: completed,
-		}
+		return s.startStepUp(ctx, user, identity, required, completed)
 	}
 	return s.issueSession(ctx, user)
+}
+
+func (s *Service) startStepUp(ctx context.Context, user User, identity Identity, required []Factor, completed []Factor) (AuthResult, error) {
+	if s.stepUps == nil {
+		return AuthResult{}, fmt.Errorf("%w: step-up continuation store is required", ErrConfiguration)
+	}
+	raw, err := randomURLToken(32)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	now := s.cfg.Now().UTC()
+	expiresAt := now.Add(s.cfg.StepUpTTL)
+	record := StepUpContinuationRecord{
+		TokenHash:        HashSessionToken(raw),
+		User:             user,
+		Identity:         identity,
+		RequiredFactors:  copyFactors(required),
+		CompletedFactors: copyFactors(completed),
+		ExpiresAt:        expiresAt,
+		CreatedAt:        now,
+	}
+	if err := s.stepUps.SaveStepUpContinuation(ctx, record); err != nil {
+		return AuthResult{}, err
+	}
+	missing := MissingFactors(required, completed)
+	s.emit(ctx, AuthAuditEvent{
+		Type:     AuthEventStepUpRequired,
+		Time:     now,
+		Email:    user.Email,
+		UserID:   user.ID,
+		Provider: identity.Provider,
+	})
+	return AuthResult{}, StepUpRequiredError{
+		ContinuationToken: raw,
+		MissingFactors:    missing,
+		CompletedFactors:  copyFactors(completed),
+		ExpiresAt:         expiresAt,
+	}
 }
 
 func (s *Service) issueSession(ctx context.Context, user User) (AuthResult, error) {
@@ -265,6 +332,7 @@ func (s *Service) issueSession(ctx context.Context, user User) (AuthResult, erro
 	if err := s.sessions.SaveSession(ctx, session); err != nil {
 		return AuthResult{}, err
 	}
+	s.emit(ctx, AuthAuditEvent{Type: AuthEventSessionIssued, Time: now, Email: user.Email, UserID: user.ID})
 	return AuthResult{
 		Token:     raw,
 		TokenType: "Bearer",
@@ -315,6 +383,44 @@ func copyFactors(factors []Factor) []Factor {
 		}
 	}
 	return copied
+}
+
+func mergeFactors(left []Factor, right []Factor) []Factor {
+	merged := make([]Factor, 0, len(left)+len(right))
+	seen := make(map[Factor]struct{}, len(left)+len(right))
+	for _, factor := range append(copyFactors(left), copyFactors(right)...) {
+		if _, ok := seen[factor]; ok {
+			continue
+		}
+		seen[factor] = struct{}{}
+		merged = append(merged, factor)
+	}
+	return merged
+}
+
+func (s *Service) emit(ctx context.Context, event AuthAuditEvent) {
+	if s.cfg.EventHook == nil {
+		return
+	}
+	if event.Time.IsZero() {
+		event.Time = s.cfg.Now().UTC()
+	}
+	s.cfg.EventHook.HandleAuthEvent(ctx, event)
+}
+
+func eventReason(err error) string {
+	switch {
+	case errors.Is(err, ErrInvalidOTP):
+		return "invalid_otp"
+	case errors.Is(err, ErrExpiredChallenge):
+		return "expired_challenge"
+	case errors.Is(err, ErrChallengeConsumed):
+		return "challenge_consumed"
+	case errors.Is(err, ErrTooManyAttempts):
+		return "too_many_attempts"
+	default:
+		return "store_error"
+	}
 }
 
 func (s *Service) hashOTP(challengeID string, code string) string {

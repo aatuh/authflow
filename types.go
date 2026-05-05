@@ -11,12 +11,10 @@ const (
 )
 
 type User struct {
-	ID                 int64      `json:"id"`
-	Email              string     `json:"email"`
-	DefaultOwnerName   *string    `json:"default_owner_name,omitempty"`
-	DefaultContactInfo *string    `json:"default_contact_info,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          *time.Time `json:"updated_at,omitempty"`
+	ID        int64      `json:"id"`
+	Email     string     `json:"email"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
 type Identity struct {
@@ -45,6 +43,17 @@ type OTPChallengeRecord struct {
 	ExpiresAt  time.Time
 	ConsumedAt *time.Time
 	Attempts   int
+}
+
+type StepUpContinuationRecord struct {
+	TokenHash        string
+	User             User
+	Identity         Identity
+	RequiredFactors  []Factor
+	CompletedFactors []Factor
+	ExpiresAt        time.Time
+	CreatedAt        time.Time
+	ConsumedAt       *time.Time
 }
 
 type SessionRecord struct {
@@ -76,9 +85,12 @@ type UserStore interface {
 
 type OTPChallengeStore interface {
 	SaveOTPChallenge(ctx context.Context, challenge OTPChallengeRecord) error
-	GetOTPChallenge(ctx context.Context, id string) (OTPChallengeRecord, error)
-	MarkOTPChallengeConsumed(ctx context.Context, id string, consumedAt time.Time) error
-	IncrementOTPAttempts(ctx context.Context, id string) error
+	VerifyOTPChallenge(ctx context.Context, id string, codeHash string, now time.Time, maxAttempts int) (OTPChallengeRecord, error)
+}
+
+type StepUpContinuationStore interface {
+	SaveStepUpContinuation(ctx context.Context, continuation StepUpContinuationRecord) error
+	ConsumeStepUpContinuation(ctx context.Context, tokenHash string, now time.Time) (StepUpContinuationRecord, error)
 }
 
 type SessionStore interface {

@@ -11,6 +11,7 @@ import (
 
 type Verifier struct {
 	Audience string
+	validate func(ctx context.Context, credential string, audience string) (*idtoken.Payload, error)
 }
 
 func New(audience string) Verifier {
@@ -22,7 +23,11 @@ func (v Verifier) Verify(ctx context.Context, credential string) (authflow.Exter
 	if audience == "" {
 		return authflow.ExternalIdentity{}, fmt.Errorf("%w: google audience is required", authflow.ErrConfiguration)
 	}
-	payload, err := idtoken.Validate(ctx, strings.TrimSpace(credential), audience)
+	validate := v.validate
+	if validate == nil {
+		validate = idtoken.Validate
+	}
+	payload, err := validate(ctx, strings.TrimSpace(credential), audience)
 	if err != nil {
 		return authflow.ExternalIdentity{}, fmt.Errorf("%w: %v", authflow.ErrInvalidIdentity, err)
 	}

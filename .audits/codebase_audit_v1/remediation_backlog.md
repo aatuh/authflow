@@ -7,11 +7,11 @@ Status legend:
 - [ ] not done
 - [x] done
 
-## Epic E1 - Tighten Core Security Contracts [ ]
+## Epic E1 - Tighten Core Security Contracts [x]
 
 Description: Make the core authentication flow enforce replay resistance, linking trust, and step-up integrity through first-class contracts instead of downstream convention.
 
-### Ticket E1-T1 - Add Atomic OTP Verification Contract [ ]
+### Ticket E1-T1 - Add Atomic OTP Verification Contract [x]
 
 Description: Replace split OTP read, consume, and attempt update behavior with a store operation that atomically verifies challenge state and records the outcome.
 
@@ -33,7 +33,7 @@ Notes:
 
 - This is likely a breaking API change for consumers implementing `OTPChallengeStore`.
 
-### Ticket E1-T2 - Add Explicit Account Linking Policy [ ]
+### Ticket E1-T2 - Add Explicit Account Linking Policy [x]
 
 Description: Introduce a linking policy that decides whether a new verified identity may attach to an existing user by email.
 
@@ -52,7 +52,7 @@ Implementation rules:
 - update the ticket checkmark from `[ ]` to `[x]` only after the ticket is actually complete
 - update the epic checkmark from `[ ]` to `[x]` only when all child tickets are complete
 
-### Ticket E1-T3 - Replace Caller-Provided Step-Up Completion With Continuations [ ]
+### Ticket E1-T3 - Replace Caller-Provided Step-Up Completion With Continuations [x]
 
 Description: Redesign step-up so incomplete auth creates a server-owned continuation and completion requires that continuation rather than caller-provided user and identity data.
 
@@ -75,11 +75,11 @@ Notes:
 
 - This is likely a breaking API change for current `CompleteStepUp` callers.
 
-## Epic E2 - Decouple Product Data And Optional Dependencies [ ]
+## Epic E2 - Decouple Product Data And Optional Dependencies [x]
 
 Description: Make the package more reusable by removing TilaFix profile fields from core auth data and reducing dependency impact for consumers that only need the core package.
 
-### Ticket E2-T1 - Remove Product-Specific Fields From User [ ]
+### Ticket E2-T1 - Remove Product-Specific Fields From User [x]
 
 Description: Strip TilaFix owner-profile fields from `authflow.User` and document how applications should extend user profiles outside authflow.
 
@@ -96,7 +96,7 @@ Implementation rules:
 - update the ticket checkmark from `[ ]` to `[x]` only after the ticket is actually complete
 - update the epic checkmark from `[ ]` to `[x]` only when all child tickets are complete
 
-### Ticket E2-T2 - Split Or Isolate Optional Adapter Dependencies [ ]
+### Ticket E2-T2 - Split Or Isolate Optional Adapter Dependencies [x]
 
 Description: Reduce the dependency and supply-chain surface for projects that import only the core authflow package.
 
@@ -113,11 +113,11 @@ Implementation rules:
 - update the ticket checkmark from `[ ]` to `[x]` only after the ticket is actually complete
 - update the epic checkmark from `[ ]` to `[x]` only when all child tickets are complete
 
-## Epic E3 - Strengthen Tests And Adapter Confidence [ ]
+## Epic E3 - Strengthen Tests And Adapter Confidence [x]
 
 Description: Expand tests around the behavior most likely to break security, integrations, or downstream compatibility.
 
-### Ticket E3-T1 - Add Core Negative-Path Test Matrix [ ]
+### Ticket E3-T1 - Add Core Negative-Path Test Matrix [x]
 
 Description: Cover the missing OTP, identity, session, and policy failure paths in core tests.
 
@@ -134,7 +134,7 @@ Implementation rules:
 - update the ticket checkmark from `[ ]` to `[x]` only after the ticket is actually complete
 - update the epic checkmark from `[ ]` to `[x]` only when all child tickets are complete
 
-### Ticket E3-T2 - Add Adapter Tests Without Real Network Calls [ ]
+### Ticket E3-T2 - Add Adapter Tests Without Real Network Calls [x]
 
 Description: Add unit tests for Google and Resend adapters using fakes or injected clients so CI verifies adapter behavior without external calls.
 
@@ -151,7 +151,7 @@ Implementation rules:
 - update the ticket checkmark from `[ ]` to `[x]` only after the ticket is actually complete
 - update the epic checkmark from `[ ]` to `[x]` only when all child tickets are complete
 
-### Ticket E3-T3 - Add Public Contract And Compatibility Tests [ ]
+### Ticket E3-T3 - Add Public Contract And Compatibility Tests [x]
 
 Description: Add tests or examples that protect the reusable public API and document breaking-change expectations.
 
@@ -168,11 +168,11 @@ Implementation rules:
 - update the ticket checkmark from `[ ]` to `[x]` only after the ticket is actually complete
 - update the epic checkmark from `[ ]` to `[x]` only when all child tickets are complete
 
-## Epic E4 - Improve Operability And Documentation [ ]
+## Epic E4 - Improve Operability And Documentation [x]
 
 Description: Make auth events, responsibilities, and downstream implementation requirements explicit enough for other projects to operate the package safely.
 
-### Ticket E4-T1 - Add Auth Event Hooks [ ]
+### Ticket E4-T1 - Add Auth Event Hooks [x]
 
 Description: Provide optional hooks for applications to observe important auth events without logging secrets or coupling the core to a logging framework.
 
@@ -190,7 +190,7 @@ Implementation rules:
 - update the ticket checkmark from `[ ]` to `[x]` only after the ticket is actually complete
 - update the epic checkmark from `[ ]` to `[x]` only when all child tickets are complete
 
-### Ticket E4-T2 - Document Store Semantics And Security Responsibilities [ ]
+### Ticket E4-T2 - Document Store Semantics And Security Responsibilities [x]
 
 Description: Update docs so downstream projects know exactly what the stores must guarantee and what remains application-owned.
 

@@ -17,6 +17,10 @@ func main() {
 
 	service, err := authflow.NewService(stores, stores, stores, authflow.OTPSenderFunc(disabledOTP), authflow.Config{
 		OTPSecret: os.Getenv("AUTH_OTP_SECRET"),
+		AccountLinkingPolicy: authflow.TrustedProviderLinkingPolicy{
+			authflow.ProviderEmailOTP: true,
+			authflow.ProviderGoogle:   true,
+		},
 	})
 	if err != nil {
 		panic(err)
